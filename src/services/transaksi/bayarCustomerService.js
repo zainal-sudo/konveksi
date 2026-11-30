@@ -75,9 +75,12 @@ const getInvoicePiutang = async (cusKode, cabang) => {
 };
 
 // ── Riwayat pembayaran (porting SQLMaster ufrmBrowseBayarCustomer) ──
-const getAllHistory = async (startDate, endDate, cabang) => {
+const getAllHistory = async (startDate, endDate, cabang, cabangFilter) => {
   // bukti pembayaran berawalan kode cabang user: 00-CR. / 01-CR. / 02-CR.
-  const prefixRek = `${String(cabang || "00").padStart(2, "0")}-CR.`;
+  // cabangFilter "ALL" (laporan harian) = semua cabang.
+  const filter = cabangFilter === undefined ? cabang : cabangFilter;
+  const isAll = String(filter || "").toUpperCase() === "ALL";
+  const prefixRek = `${String(filter || "00").padStart(2, "0")}-CR.`;
   let sql = `
     SELECT
       h.byc_nomor AS NOMOR,
@@ -92,13 +95,15 @@ const getAllHistory = async (startDate, endDate, cabang) => {
       IFNULL(h.noposting, 0) AS NOPOSTING
     FROM tbayarcus_hdr h
     LEFT JOIN tcustomer c ON c.Cus_kode = h.byc_cus_kode`;
-  const params = [`${prefixRek}%`];
+  const params = [];
+  const condNomor = isAll ? "" : "h.byc_nomor LIKE ?";
+  if (!isAll) params.push(`${prefixRek}%`);
   if (startDate && endDate) {
     // DATE() agar perbandingan murni tanggal — abaikan komponen jam bila ada
-    sql += ` WHERE h.byc_nomor LIKE ? AND DATE(h.byc_tanggal) BETWEEN DATE(?) AND DATE(?)`;
+    sql += ` WHERE ${condNomor ? condNomor + " AND " : ""}DATE(h.byc_tanggal) BETWEEN DATE(?) AND DATE(?)`;
     params.push(startDate, endDate);
-  } else {
-    sql += ` WHERE h.byc_nomor LIKE ?`;
+  } else if (condNomor) {
+    sql += ` WHERE ${condNomor}`;
   }
   sql += ` ORDER BY h.byc_nomor DESC`;
   const [rows] = await db.query(sql, params);

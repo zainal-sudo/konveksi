@@ -18,14 +18,26 @@ const isRekKasBank = (rekKode) => {
   return kode.startsWith("11.") || kode.startsWith("12.") || kode === "19.001";
 };
 
+// ── Resolusi filter cabang ────────────────────────────────────────────
+// User cabang selalu dipaksa ke cabangnya sendiri; user pusat ("00"/kosong)
+// boleh memilih "ALL" (semua cabang), "00" (pusat), atau kode cabang lain.
+const isPusatUser = (cabangUser) =>
+  !cabangUser || String(cabangUser) === "00";
+
+const resolveCabangFilter = (cabangUser, cabangFilter) =>
+  isPusatUser(cabangUser)
+    ? String(cabangFilter || "ALL")
+    : String(cabangUser).padStart(2, "0");
+
 // ── Browse 4 transaksi untuk satu tanggal ─────────────────────────────
-const getBrowse = async (tanggal, cabang) => {
+const getBrowse = async (tanggal, cabangUser, cabangFilter) => {
+  const filter = resolveCabangFilter(cabangUser, cabangFilter);
   const [penjualan, penerimaanLain, pembayaranLain, bayarCustomer] =
     await Promise.all([
-      penjualanService.getBrowse(tanggal, tanggal, cabang),
-      penerimaanLainService.getBrowse(tanggal, tanggal, cabang),
-      pembayaranLainService.getBrowse(tanggal, tanggal, cabang),
-      bayarCustomerService.getAllHistory(tanggal, tanggal, cabang),
+      penjualanService.getBrowse(tanggal, tanggal, cabangUser, filter),
+      penerimaanLainService.getBrowse(tanggal, tanggal, cabangUser, filter),
+      pembayaranLainService.getBrowse(tanggal, tanggal, cabangUser, filter),
+      bayarCustomerService.getAllHistory(tanggal, tanggal, cabangUser, filter),
     ]);
   return { penjualan, penerimaanLain, pembayaranLain, bayarCustomer };
 };
@@ -33,7 +45,7 @@ const getBrowse = async (tanggal, cabang) => {
 // ── Ambil baris kas/bank (jurd_nourut=0) untuk Penerimaan/Pembayaran Lain
 // Paritas form: Penerimaan Lain header DEBET kas/bank,
 //               Pembayaran Lain header KREDIT kas/bank.
-const getKasBankLainRows = async (tanggal, cabang) => {
+const getKasBankLainRows = async (tanggal, filter) => {
   let sql = `
     SELECT
       j.jur_no AS nomor,
@@ -49,9 +61,9 @@ const getKasBankLainRows = async (tanggal, cabang) => {
     WHERE j.jur_tipetransaksi IN ('Penerimaan Lain', 'Pembayaran Lain')
       AND DATE(j.jur_tanggal) = DATE(?)`;
   const params = [tanggal];
-  if (cabang && String(cabang) !== "00") {
+  if (filter && String(filter).toUpperCase() !== "ALL") {
     sql += ` AND j.jur_no LIKE ?`;
-    params.push(`${cabang}-%`);
+    params.push(`${filter}-%`);
   }
   sql += ` GROUP BY j.jur_no, j.jur_tipetransaksi, d.jurd_rek_kode`;
   const [rows] = await db.query(sql, params);
@@ -59,9 +71,11 @@ const getKasBankLainRows = async (tanggal, cabang) => {
 };
 
 // ── Cetak: ringkasan Cash vs Transfer + rincian 4 transaksi ───────────
-const getPrintData = async (tanggal, cabang) => {
-  const browse = await getBrowse(tanggal, cabang);
-  const kasBankRows = await getKasBankLainRows(tanggal, cabang);
+const getPrintData = async (tanggal, cabangUser, cabangFilter) => {
+  const filter = resolveCabangFilter(cabangUser, cabangFilter);
+  const isAll = String(filter).toUpperCase() === "ALL";
+  const browse = await getBrowse(tanggal, cabangUser, cabangFilter);
+  const kasBankRows = await getKasBankLainRows(tanggal, filter);
 
   const mapTerima = new Map();  // nomor Penerimaan Lain  -> {rek, nilai}
   const mapBayar = new Map();   // nomor Pembayaran Lain   -> {rek, nilai}
@@ -156,20 +170,20 @@ const getPrintData = async (tanggal, cabang) => {
   );
   perusahaan = perusahaan || {};
   let namaCabang = "Semua Cabang";
-  if (cabang && String(cabang) !== "00") {
+  if (!isAll) {
     const [[c]] = await db.query(
-      `SELECT cbg_nama AS nama FROM tcabang WHERE cbg_kode = ?`, [cabang]
+      `SELECT cbg_nama AS nama FROM tcabang WHERE cbg_kode = ?`, [filter]
     );
-    namaCabang = c?.nama || cabang;
+    namaCabang = c?.nama || (String(filter) === "00" ? "Pusat" : filter);
   }
 
   // ── Header cetak: NAMA + ALAMAT CABANG (dari tcabang) ──
-  // Fallback ke tperusahaan bila data header cabang kosong / user pusat.
+  // Fallback ke tperusahaan bila data header cabang kosong / pusat / semua cabang.
   let perusahaanInfo;
-  if (cabang && String(cabang) !== "00") {
+  if (!isAll && String(filter) !== "00") {
     const [[c]] = await db.query(
       `SELECT cbg_nama, cbg_alamat, cbg_kota, cbg_headerNama, cbg_headerAlamat, cbg_headerTelp
-         FROM tcabang WHERE cbg_kode = ?`, [cabang]
+         FROM tcabang WHERE cbg_kode = ?`, [filter]
     );
     // Prioritas: cbg_headerNama/Alamat/Telp (dipakai faktur) → data cabang → tperusahaan
     if (c && (c.cbg_headerNama || c.cbg_headerAlamat || c.cbg_headerTelp)) {
@@ -205,7 +219,7 @@ const getPrintData = async (tanggal, cabang) => {
 
   return {
     tanggal: String(tanggal),
-    cabang: cabang || "00",
+    cabang: filter,
     namaCabang,
     perusahaan: {
       nama: perusahaanInfo.nama,

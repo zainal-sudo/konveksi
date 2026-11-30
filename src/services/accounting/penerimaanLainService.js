@@ -5,7 +5,14 @@ const db = require("../../config/database");
  * User cabang ("01","02",..) hanya melihat data cabangnya (prefix nomor);
  * "00" (pusat/all) melihat semua.
  */
-const getBrowse = async (startDate, endDate, cabang) => {
+const getBrowse = async (startDate, endDate, cabang, cabangFilter) => {
+  // cabangFilter eksplisit (dipakai laporan harian): "ALL" = semua cabang,
+  // selain itu = kode cabang spesifik (termasuk "00" pusat).
+  const filter = cabangFilter === undefined ? cabang : cabangFilter;
+  const isAll = cabangFilter === undefined
+    ? (!cabang || String(cabang) === "00")
+    : (!filter || String(filter).toUpperCase() === "ALL");
+
   let sql = `SELECT
        j.jur_no AS Nomor,
        DATE_FORMAT(j.jur_tanggal, '%Y-%m-%d') AS Tanggal,
@@ -18,9 +25,9 @@ const getBrowse = async (startDate, endDate, cabang) => {
        AND j.jur_tanggal BETWEEN ? AND ?`;
   const params = [startDate, endDate];
 
-  if (cabang && cabang !== "00") {
+  if (!isAll) {
     sql += ` AND j.jur_no LIKE ?`;
-    params.push(`${cabang}-%`);
+    params.push(`${filter}-%`);
   }
   sql += ` GROUP BY j.jur_no ORDER BY j.jur_no`;
 

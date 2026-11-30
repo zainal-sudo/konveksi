@@ -33,7 +33,19 @@ const stokDariKartu = (cabangKode) => `
              AND IFNULL(gu.gdg_cbg_kode, '00') = ?
          ), 0) AS stok`;
 
-const selectBase = (stokSql) => `
+// Versi agregat sekali-jalan untuk browse (getAll): stok dihitung per barang
+// lewat satu derived table, bukan subquery berkorelasi per baris.
+const stokKartuJoin = `
+  LEFT JOIN (
+    SELECT m.mst_brg_kode AS brg_kode,
+           SUM(m.mst_stok_in - m.mst_stok_out) AS stok
+      FROM tmasterstok m
+      INNER JOIN tgudang gu ON gu.gdg_kode = m.mst_gdg_kode
+     WHERE IFNULL(gu.gdg_cbg_kode, '00') = ?
+     GROUP BY m.mst_brg_kode
+  ) st ON st.brg_kode = b.brg_kode`;
+
+const selectBase = (stokSql, extraJoin = "") => `
   SELECT
     b.brg_kode           AS kode,
     b.brg_nama            AS nama,
@@ -70,13 +82,19 @@ const selectBase = (stokSql) => `
     b.brg_harga_min       AS hargaMin,
     b.brg_kodelama        AS kodeLama,
     b.brg_spesifikasi     AS spesifikasi,
-    (SELECT COUNT(*) FROM tbarangkomposisi bk WHERE bk.bk_brg_kode = b.brg_kode) AS jmlKomposisi
+    IFNULL(kk.jml, 0)      AS jmlKomposisi
   FROM tbarang b
   LEFT JOIN tkategori k  ON k.ktg_kode = b.brg_ktg_kode
   LEFT JOIN tgroup g     ON g.gr_kode  = b.brg_gr_kode
   LEFT JOIN trekening rek ON rek.REK_KODE = g.gr_rek_kode
   LEFT JOIN tgudang gd   ON gd.gdg_kode = b.brg_gdg_default
-  LEFT JOIN tsupplier s  ON TRIM(s.Sup_kode) = TRIM(b.brg_sup_kode)
+  LEFT JOIN tsupplier s  ON s.Sup_kode = TRIM(b.brg_sup_kode)
+  LEFT JOIN (
+    SELECT bk_brg_kode, COUNT(*) AS jml
+      FROM tbarangkomposisi
+     GROUP BY bk_brg_kode
+  ) kk ON kk.bk_brg_kode = b.brg_kode
+  ${extraJoin}
 `;
 
 const SELECT_BASE = selectBase(STOK_KOLOM);
@@ -107,7 +125,9 @@ const getAll = async (filter = {}) => {
     params.push(Number(filter.isAktif));
   }
 
-  const base = pakaiKartu ? selectBase(stokDariKartu(cabangKode)) : SELECT_BASE;
+  const base = pakaiKartu
+    ? selectBase("IFNULL(st.stok, 0) AS stok", stokKartuJoin)
+    : SELECT_BASE;
 
   const sql = `
     ${base}

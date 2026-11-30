@@ -4,8 +4,15 @@ const { deleteAutoJurnalPenjualan } = require("../../utils/jurnalPenjualan");
 // nomor SO membawa kode cabang: SO.<cbg>-luar untuk pusat, SO01./SO02. utk cabang
 const nomorPrefixCabang = (cabang) => (cabang && String(cabang) !== "00" ? `SO${Number(cabang)}.` : "SO.");
 
-const getBrowse = async (startDate, endDate, cabangUser) => {
-  const prefix = nomorPrefixCabang(cabangUser);
+const getBrowse = async (startDate, endDate, cabangUser, cabangFilter) => {
+  const filter = cabangFilter === undefined ? cabangUser : cabangFilter;
+  const isAll = String(filter || "").toUpperCase() === "ALL";
+  const prefix = nomorPrefixCabang(filter);
+  const condNomor = isAll
+    ? "TRIM(h.so_nomor) REGEXP '^SO[0-9]*\\\\.'"
+    : "h.so_nomor LIKE ?";
+  const params = [startDate, endDate];
+  if (!isAll) params.push(`${prefix}%`);
   const [rows] = await db.query(
     `SELECT
       h.so_nomor AS Nomor,
@@ -25,9 +32,9 @@ const getBrowse = async (startDate, endDate, cabangUser) => {
       IF(IFNULL(h.so_status_rec, 0) > 0, 'Sudah', 'Belum') AS Kirim
      FROM tso_hdr h
      LEFT JOIN tcustomer c ON h.so_cus_kode = c.cus_kode
-     WHERE h.so_tanggal BETWEEN ? AND ? AND h.so_nomor LIKE ?
+     WHERE h.so_tanggal BETWEEN ? AND ? AND ${condNomor}
      ORDER BY h.so_nomor DESC`,
-    [startDate, endDate, `${prefix}%`]
+    params
   );
   return rows;
 };
