@@ -28,7 +28,7 @@ const soCabangExpr =
   "CASE WHEN SUBSTRING_INDEX(SUBSTRING(h.so_nomor, 3), '.', 1) = '' THEN '00' " +
   "ELSE LPAD(SUBSTRING_INDEX(SUBSTRING(h.so_nomor, 3), '.', 1), 2, '0') END";
 
-const getSales = async (user = {}, cabangQuery) => {
+const getSales = async (user = {}, cabangQuery, dateQuery) => {
   const userCabang = String(user?.cabang || "00");
   // Default pusat: semua cabang; pilihan scope boleh diubah oleh user pusat
   let scope = userCabang === "00" ? "ALL" : userCabang;
@@ -39,10 +39,22 @@ const getSales = async (user = {}, cabangQuery) => {
   const isPusat = scope === "ALL" || scope === "00";
   const filter = cabangSoFilter(scope);
 
-  const now = new Date();
-  const moStart = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-01`;
-  const nextStart = `${now.getFullYear()}-${pad2(now.getMonth() + 2)}-01`;
-  const prevD = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+  const refDate = (() => {
+    if (dateQuery && /^\d{4}-\d{2}-\d{2}$/.test(String(dateQuery))) {
+      const [ry, rm, rd] = String(dateQuery).split("-").map(Number);
+      return new Date(ry, rm - 1, rd);
+    }
+    return new Date();
+  })();
+  const y = refDate.getFullYear();
+  const m = refDate.getMonth() + 1;
+  const moStart = `${y}-${pad2(m)}-01`;
+
+  // Batas atas = hari setelah tanggal acuan (inklusif s/d tanggal terpilih)
+  const endD = new Date(y, m - 1, refDate.getDate() + 1);
+  const curEnd = `${endD.getFullYear()}-${pad2(endD.getMonth() + 1)}-${pad2(endD.getDate())}`;
+
+  const prevD = new Date(y, m - 2, 1);
   const prevStart = `${prevD.getFullYear()}-${pad2(prevD.getMonth() + 1)}-01`;
 
   // 1) KPI bulan berjalan vs bulan lalu
@@ -65,12 +77,12 @@ const getSales = async (user = {}, cabangQuery) => {
       moStart,
       moStart,
       moStart,
-      nextStart,
+      curEnd,
       ...filter.params,
     ],
   );
 
-  // 2) Grafik harian bulan berjalan
+  // 2) Grafik harian bulan berjalan (s/d tanggal terpilih)
   const [harian] = await db.query(
     `SELECT DATE_FORMAT(h.so_tanggal, "%Y-%m-%d") AS tanggal,
             IFNULL(SUM(h.so_amount + IFNULL(h.so_ongkir, 0)), 0) AS nilai,
@@ -79,7 +91,7 @@ const getSales = async (user = {}, cabangQuery) => {
      WHERE h.so_tanggal >= ? AND h.so_tanggal < ? ${filter.sql}
      GROUP BY tanggal
      ORDER BY tanggal`,
-    [moStart, nextStart, ...filter.params],
+    [moStart, curEnd, ...filter.params],
   );
 
   // 3) Per cabang (untuk pusat) — nama dari tcabang
@@ -94,7 +106,7 @@ const getSales = async (user = {}, cabangQuery) => {
        WHERE h.so_tanggal < ? ${filter.sql}
        GROUP BY cab
        ORDER BY cab`,
-      [moStart, prevStart, moStart, moStart, nextStart],
+      [moStart, prevStart, moStart, moStart, curEnd],
     );
   } else {
     [cabangRows] = await db.query(
@@ -104,7 +116,7 @@ const getSales = async (user = {}, cabangQuery) => {
               COUNT(IF(h.so_tanggal >= ?, 1, NULL)) AS nota
        FROM tso_hdr h
        WHERE h.so_tanggal < ? ${filter.sql}`,
-      [scope, moStart, prevStart, moStart, moStart, nextStart, ...filter.params],
+      [scope, moStart, prevStart, moStart, moStart, curEnd, ...filter.params],
     );
   }
   const [cabangs] = await db.query(
@@ -127,10 +139,10 @@ const getSales = async (user = {}, cabangQuery) => {
             IFNULL(SUM(h.so_piutang),0) AS piutang
      FROM tso_hdr h
      WHERE h.so_tanggal >= ? AND h.so_tanggal < ? ${filter.sql}`,
-    [moStart, nextStart, ...filter.params],
+    [moStart, curEnd, ...filter.params],
   );
 
-  // 5) Piutang belum lunas (kumulatif, semua waktu)
+  // 5) Piutang belum lunas (posisi s/d tanggal terpilih)
   const [piutangTop] = await db.query(
     `SELECT h.so_nomor AS nomor,
             DATE_FORMAT(h.so_tanggal, "%Y-%m-%d") AS tanggal,
@@ -138,10 +150,11 @@ const getSales = async (user = {}, cabangQuery) => {
             (IFNULL(h.so_piutang,0) - IFNULL(h.so_bayar,0)) AS sisa
      FROM tso_hdr h
      LEFT JOIN tcustomer c ON c.cus_kode = h.so_cus_kode
-     WHERE IFNULL(h.so_piutang,0) - IFNULL(h.so_bayar,0) > 0 ${filter.sql}
+     WHERE IFNULL(h.so_piutang,0) - IFNULL(h.so_bayar,0) > 0
+       AND h.so_tanggal < ? ${filter.sql}
      ORDER BY sisa DESC
      LIMIT 5`,
-    filter.params,
+    [curEnd, ...filter.params],
   );
   const [[piutAgg]] = await db.query(
     `SELECT COUNT(*) AS nota, IFNULL(SUM(sisa),0) AS total
@@ -149,9 +162,10 @@ const getSales = async (user = {}, cabangQuery) => {
        SELECT h.so_nomor,
               (IFNULL(h.so_piutang,0) - IFNULL(h.so_bayar,0)) AS sisa
        FROM tso_hdr h
-       WHERE IFNULL(h.so_piutang,0) - IFNULL(h.so_bayar,0) > 0 ${filter.sql}
+       WHERE IFNULL(h.so_piutang,0) - IFNULL(h.so_bayar,0) > 0
+         AND h.so_tanggal < ? ${filter.sql}
      ) x`,
-    filter.params,
+    [curEnd, ...filter.params],
   );
 
   // 6) Top customer bulan berjalan
@@ -165,7 +179,7 @@ const getSales = async (user = {}, cabangQuery) => {
       GROUP BY h.so_cus_kode, c.cus_nama
       ORDER BY nilai DESC
       LIMIT 5`,
-    [moStart, nextStart, ...filter.params],
+    [moStart, curEnd, ...filter.params],
   );
 
   // 6b) Penjualan per Kategori bulan berjalan
@@ -180,10 +194,10 @@ const getSales = async (user = {}, cabangQuery) => {
      WHERE h.so_tanggal >= ? AND h.so_tanggal < ? ${filter.sql}
      GROUP BY k.ktg_nama
      ORDER BY nilai DESC`,
-    [moStart, nextStart, ...filter.params],
+    [moStart, curEnd, ...filter.params],
   );
 
-  // 7) Nota terbaru
+  // 7) Nota terbaru (s/d tanggal terpilih)
   const [terbaru] = await db.query(
     `SELECT h.so_nomor AS nomor,
             DATE_FORMAT(h.so_tanggal, "%Y-%m-%d") AS tanggal,
@@ -193,10 +207,10 @@ const getSales = async (user = {}, cabangQuery) => {
             h.so_isclosed AS closed
      FROM tso_hdr h
      LEFT JOIN tcustomer c ON c.cus_kode = h.so_cus_kode
-     WHERE 1 = 1 ${filter.sql}
+     WHERE h.so_tanggal < ? ${filter.sql}
      ORDER BY h.so_tanggal DESC, h.so_nomor DESC
      LIMIT 8`,
-    filter.params,
+    [curEnd, ...filter.params],
   );
 
   const penjualanBulanIni = Number(kpi.penjualanBulanIni);
@@ -266,7 +280,7 @@ const getSales = async (user = {}, cabangQuery) => {
   };
 };
 
-const getSummary = async (cabang) => {
+const getSummary = async (cabang, dateQuery) => {
   // 1. Kasbon belum selesai
   let kasbonRow = { count: 0, total: 0 };
   try {
@@ -317,18 +331,23 @@ const getSummary = async (cabang) => {
     console.error("[dashboard] setoran:", e.message);
   }
 
-  // 4. Server date
-  const [[dateRow]] = await db.query(
-    `SELECT DATE_FORMAT(NOW(),'%Y-%m-%d') AS serverDate`,
-  );
+  // 4. Server date / target date
+  let serverDateVal = dateQuery;
+  if (!serverDateVal) {
+    const [[dateRow]] = await db.query(
+      `SELECT DATE_FORMAT(NOW(),'%Y-%m-%d') AS serverDate`,
+    );
+    serverDateVal = dateRow.serverDate;
+  }
 
-  // 5. Saldo kas & bank (kumulatif s/d hari ini, akun 11./12./13.)
+  // 5. Saldo kas & bank (kumulatif s/d target date, akun 11./12./13.)
   const [[saldoRow]] = await db.query(
     `SELECT IFNULL(SUM(d.jurd_debet - d.jurd_kredit), 0) AS saldo
      FROM tjurnalitem d
      INNER JOIN tjurnal j ON j.jur_no = d.jurd_jur_no
      WHERE (d.jurd_rek_kode LIKE '11.%' OR d.jurd_rek_kode LIKE '12.%' OR d.jurd_rek_kode LIKE '13.%')
-       AND COALESCE(j.jur_tanggal, '1000-01-01') <= CURDATE()`,
+       AND COALESCE(DATE(j.jur_tanggal), '1000-01-01') <= ?`,
+    [serverDateVal],
   );
   const saldoKas = {
     account: "KAS & BANK",
@@ -491,7 +510,7 @@ const getSummary = async (cabang) => {
     kasbon: { count: Number(kasbonRow.count), total: Number(kasbonRow.total) },
     transfer: { count: Number(pjtRow.count), total: Number(pjtRow.total) },
     setoran: { count: Number(setoranRow.count) },
-    serverDate: dateRow.serverDate,
+    serverDate: serverDateVal,
     // Tambahan baru:
     saldoKas,
     rekon: { selisihCount: Number(rekonRow.count) },
