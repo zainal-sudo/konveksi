@@ -26,11 +26,46 @@ const getBarang = async (search = "") => {
   return rows;
 };
 
+// Supplier jasa jahit (untuk STBJ EXTERNAL)
+const getSupplier = async (search = "") => {
+  const [rows] = await db.query(
+    `SELECT sup_kode AS kode, sup_nama AS nama
+       FROM tsupplier
+      WHERE sup_nama LIKE ? OR sup_kode LIKE ?
+      ORDER BY sup_nama
+      LIMIT 30`,
+    [`%${search}%`, `%${search}%`]
+  );
+  return rows;
+};
+
+// Rekening kas/bank untuk pelunasan jasa jahit (langsung lunas)
+const getKasBank = async (search = "") => {
+  const [rows] = await db.query(
+    `SELECT rek_kode AS kode, rek_nama AS nama
+       FROM trekening
+      WHERE rek_isaktif = 1
+        AND rek_kol_id = 1
+        AND (rek_kode LIKE '11%' OR rek_kode LIKE '12%')
+        AND (rek_nama LIKE ? OR rek_kode LIKE ?)
+      ORDER BY rek_nama
+      LIMIT 50`,
+    [`%${search}%`, `%${search}%`]
+  );
+  return rows;
+};
+
 const getDetailForm = async (nomor) => {
   const [[h]] = await db.query(
     `SELECT stbj_nomor AS nomor, DATE_FORMAT(stbj_tanggal, '%Y-%m-%d') AS tanggal,
-            stbj_gdg_kode AS gdgKode, stbj_gdgp_kode AS gdgpKode, stbj_keterangan AS memo
-     FROM tstbj_hdr WHERE stbj_nomor = ?`, [nomor]
+            stbj_gdg_kode AS gdgKode, stbj_gdgp_kode AS gdgpKode, stbj_keterangan AS memo,
+            IFNULL(stbj_jenis, 'INTERNAL') AS jenis,
+            IFNULL(stbj_sup_kode, '') AS supKode,
+            (SELECT s.sup_nama FROM tsupplier s WHERE s.sup_kode = h.stbj_sup_kode) AS supNama,
+            IFNULL(stbj_rek_kas, '') AS rekKas,
+            (SELECT r.rek_nama FROM trekening r WHERE r.rek_kode = h.stbj_rek_kas) AS rekNama,
+            IFNULL(stbj_jml_jahit, 0) AS totalJahit
+     FROM tstbj_hdr h WHERE stbj_nomor = ?`, [nomor]
   );
   if (!h) throw new Error("Data STBJ tidak ditemukan.");
 
@@ -41,6 +76,7 @@ const getDetailForm = async (nomor) => {
        b.brg_kode           AS barcode,
        d.stbjd_jumlah       AS jumlah,
        d.stbjd_koli         AS koli,
+       IFNULL(d.stbjd_tarif_jahit, 0) AS tarifJahit,
        d.stbjd_keterangan   AS keterangan
      FROM tstbj_dtl d
      LEFT JOIN tbarang b ON d.stbjd_brg_kode = b.brg_kode
@@ -54,6 +90,10 @@ const getDetailForm = async (nomor) => {
 
 const saveData = async (payload, user) => {
   const { isEdit, nomor, tanggal, gdgKode, gdgpKode, memo, detail } = payload;
+  const jenis = payload.jenis === "EXTERNAL" ? "EXTERNAL" : "INTERNAL";
+  const isExternal = jenis === "EXTERNAL";
+  const supKode = isExternal ? String(payload.supKode || "").trim() : null;
+  const rekKas = isExternal ? String(payload.rekKas || "").trim() : null;
   const conn = await db.getConnection();
   await conn.beginTransaction();
   let lockKey = null;
@@ -77,13 +117,44 @@ const saveData = async (payload, user) => {
       throw new Error("STBJ hanya boleh menstok barang jadi di gudang cabang pusat ('00' — Pusat).");
     }
 
+    // ── Validasi jahit eksternal ───────────────────────────────────────
+    let totalJahit = 0;
+    if (isExternal) {
+      if (!supKode) throw new Error("Supplier jasa jahit wajib dipilih untuk STBJ external.");
+      if (!rekKas) throw new Error("Rekening kas/bank pembayaran jasa jahit wajib dipilih.");
+
+      const [[sup]] = await conn.query(
+        `SELECT sup_kode FROM tsupplier WHERE sup_kode = ?`, [supKode]
+      );
+      if (!sup) throw new Error(`Supplier ${supKode} tidak ditemukan.`);
+
+      const [[rek]] = await conn.query(
+        `SELECT rek_kode FROM trekening WHERE rek_kode = ? AND rek_isaktif = 1`, [rekKas]
+      );
+      if (!rek) throw new Error(`Rekening kas/bank ${rekKas} tidak ditemukan / tidak aktif.`);
+
+      for (const d of detail) {
+        const jumlah = Number(d.jumlah) || 0;
+        if (jumlah <= 0) continue;
+        if ((Number(d.tarifJahit) || 0) <= 0) {
+          throw new Error(`Tarif jahit untuk barang "${d.brgNama || d.brgKode}" harus lebih dari 0.`);
+        }
+      }
+      totalJahit = detail.reduce(
+        (s, d) => s + (Number(d.jumlah) || 0) * (Number(d.tarifJahit) || 0),
+        0
+      );
+    }
+
     if (isEdit) {
       await conn.query(`DELETE FROM tstbj_dtl WHERE stbjd_stbj_nomor = ?`, [actualNomor]);
       await conn.query(
         `UPDATE tstbj_hdr
-         SET stbj_tanggal=?, stbj_gdg_kode=?, stbj_gdgp_kode=?, stbj_keterangan=?, date_modified=?, user_modified=?
+         SET stbj_tanggal=?, stbj_gdg_kode=?, stbj_gdgp_kode=?, stbj_keterangan=?,
+             stbj_jenis=?, stbj_sup_kode=?, stbj_rek_kas=?, stbj_jml_jahit=?,
+             date_modified=?, user_modified=?
          WHERE stbj_nomor=?`,
-        [tanggal, gdgKode, gdgpKode || null, memo || "", now, username, actualNomor]
+        [tanggal, gdgKode, gdgpKode || null, memo || "", jenis, supKode, rekKas, totalJahit, now, username, actualNomor]
       );
     } else {
       const d = new Date(tanggal);
@@ -107,9 +178,11 @@ const saveData = async (payload, user) => {
 
       await conn.query(
         `INSERT INTO tstbj_hdr
-           (stbj_nomor, stbj_tanggal, stbj_gdg_kode, stbj_gdgp_kode, stbj_keterangan, date_create, user_create)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        [actualNomor, tanggal, gdgKode, gdgpKode || null, memo || "", now, username]
+           (stbj_nomor, stbj_tanggal, stbj_gdg_kode, stbj_gdgp_kode, stbj_keterangan,
+            stbj_jenis, stbj_sup_kode, stbj_rek_kas, stbj_jml_jahit,
+            date_create, user_create)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [actualNomor, tanggal, gdgKode, gdgpKode || null, memo || "", jenis, supKode, rekKas, totalJahit, now, username]
       );
     }
 
@@ -117,17 +190,20 @@ const saveData = async (payload, user) => {
       const jumlah = Number(d.jumlah) || 0;
       if (jumlah <= 0) continue;
 
+      const tarifJahit = isExternal ? Number(d.tarifJahit) || 0 : 0;
+
       await conn.query(
         `INSERT INTO tstbj_dtl
-            (stbjd_stbj_nomor, stbjd_brg_kode, stbjd_jumlah, stbjd_koli, stbjd_keterangan)
-          VALUES (?, ?, ?, ?, ?)`,
-        [actualNomor, d.brgKode, jumlah, Number(d.koli) || 0, d.keterangan || ""]
+            (stbjd_stbj_nomor, stbjd_brg_kode, stbjd_jumlah, stbjd_koli, stbjd_tarif_jahit, stbjd_keterangan)
+          VALUES (?, ?, ?, ?, ?, ?)`,
+        [actualNomor, d.brgKode, jumlah, Number(d.koli) || 0, tarifJahit, d.keterangan || ""]
       );
     }
 
     // ── Jurnal otomatis STBJ ──────────────────────────────────────────
-    // Dr Persediaan Barang Jadi (HPP=bahan+biaya produksi)
-    //   vs Cr Persediaan Bahan + Cr Biaya Produksi (23.001)
+    // INTERNAL: Dr Persediaan BJ vs Cr Persediaan Bahan + Cr Hutang Upah.
+    // EXTERNAL: Dr Persediaan BJ vs Cr Persediaan Bahan + Cr Kas/Bank
+    //           (jasa jahit supplier langsung lunas).
     // Nomor jurnal = nomor STBJ (idempotent, regenerasi saat edit).
     // Trigger DB sudah mengurus stoknya; jurnal memakai nilai stok yang sama.
     await createAutoJurnalStbj(conn, {
@@ -148,4 +224,4 @@ const saveData = async (payload, user) => {
   }
 };
 
-module.exports = { getGudang, getBarang, getDetailForm, saveData };
+module.exports = { getGudang, getBarang, getSupplier, getKasBank, getDetailForm, saveData };

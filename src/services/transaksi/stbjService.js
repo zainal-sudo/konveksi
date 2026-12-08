@@ -8,6 +8,9 @@ const getBrowse = async (startDate, endDate) => {
        DATE_FORMAT(h.stbj_tanggal, '%Y-%m-%d') AS Tanggal,
        g.gdg_nama      AS Gudang,
        gp.gdg_nama    AS GudangBagian,
+       IFNULL(h.stbj_jenis, 'INTERNAL') AS Jenis,
+       h.stbj_sup_kode AS SupplierKode,
+       (SELECT s.sup_nama FROM tsupplier s WHERE s.sup_kode = h.stbj_sup_kode) AS Supplier,
        h.stbj_keterangan AS Memo,
        COUNT(d.stbjd_brg_kode) AS JumlahItem
      FROM tstbj_hdr h
@@ -15,7 +18,8 @@ const getBrowse = async (startDate, endDate) => {
      LEFT JOIN tgudang gp ON h.stbj_gdgp_kode = gp.gdg_kode
      LEFT JOIN tstbj_dtl d ON h.stbj_nomor = d.stbjd_stbj_nomor
      WHERE h.stbj_tanggal BETWEEN ? AND ?
-     GROUP BY h.stbj_nomor, h.stbj_tanggal, g.gdg_nama, gp.gdg_nama, h.stbj_keterangan
+     GROUP BY h.stbj_nomor, h.stbj_tanggal, g.gdg_nama, gp.gdg_nama,
+              h.stbj_jenis, h.stbj_sup_kode, h.stbj_keterangan
      ORDER BY h.stbj_nomor DESC`,
     [startDate, endDate]
   );
@@ -29,6 +33,7 @@ const getDetail = async (nomor) => {
        b.brg_nama           AS NamaBarang,
        d.stbjd_jumlah       AS Jumlah,
        d.stbjd_koli         AS Koli,
+       IFNULL(d.stbjd_tarif_jahit, 0) AS TarifJahit,
        d.stbjd_keterangan   AS Keterangan
      FROM tstbj_dtl d
      LEFT JOIN tbarang b ON d.stbjd_brg_kode = b.brg_kode

@@ -4,20 +4,28 @@ const db = require("../config/database");
  * Jurnal otomatis STBJ (Surat Tanda Bukti Jadi) — produksi barang jadi.
  *
  * Barang jadi terbentuk dari komposisi (tbarangkomposisi) dan biaya non
- * bahan baku (tbarang_nbb). Stok sudah diurus trigger DB
- * (trg_after_insert_tstbj_dtl / trg_before_delete_tstbj_dtl); jurnal di sini
- * hanya mencatat nilai:
+ * bahan baku (tbarang_nbb) untuk produksi INTERNAL, atau tarif jasa jahit
+ * supplier (stbjd_tarif_jahit) untuk produksi EXTERNAL. Stok sudah diurus
+ * trigger DB (trg_after_insert_tstbj_dtl / trg_before_delete_tstbj_dtl);
+ * jurnal di sini hanya mencatat nilai:
  *
- *   Dr Persediaan Barang Jadi (rekening jenis barang BJ)  = HPP batch
- *   Cr Persediaan Bahan       (rekening jenis barang bahan) = bahan keluar
- *   Cr Biaya Produksi (23.001)                             = biaya non bahan
+ *   INTERNAL:
+ *     Dr Persediaan Barang Jadi (rekening jenis barang BJ)  = HPP batch
+ *     Cr Persediaan Bahan       (rekening jenis barang bahan) = bahan keluar
+ *     Cr Hutang Upah / biaya produksi (19.004)                = biaya non bahan
+ *
+ *   EXTERNAL (jahit supplier, langsung lunas):
+ *     Dr Persediaan Barang Jadi                             = bahan + jasa jahit
+ *     Cr Persediaan Bahan                                   = bahan keluar
+ *     Cr Kas/Bank (stbj_rek_kas)                            = total tarif jahit
  *
  * Rumus (sejalan dengan cara trigger membanduh HPP):
  *   nilai bahan batch = Σ(bk_qty x avg_cost_bahan) x jumlah
  *   avg_cost_bahan    = avgcost terakhir bahan di GB-01, fallback brg_hrgbeli
  *   nilai nbb         = Σ(tbarang_nbb.nbb_jumlah) x jumlah  (biaya per unit)
- *   HPP batch         = nilai bahan batch + nilai nbb
- *   => Pj Barang Jadi = Pj Bahan + Biaya Produksi (selalu balance)
+ *   nilai jahit       = stbjd_tarif_jahit x jumlah           (external)
+ *   HPP batch         = nilai bahan batch + (nbb | nilai jahit)
+ *   => Pj Barang Jadi = Pj Bahan + (Biaya Produksi | Kas/Bank) (selalu balance)
  *
  * Nomor jurnal = nomor STBJ (idempotent, regenerasi saat edit).
  */
@@ -55,8 +63,24 @@ const createAutoJurnalStbj = async (conn, data) => {
 
   await deleteAutoJurnalStbj(conn, nomor);
 
+  const [[hdr]] = await conn.query(
+    `SELECT IFNULL(h.stbj_jenis, 'INTERNAL') AS jenis,
+            h.stbj_sup_kode AS supKode,
+            h.stbj_rek_kas  AS rekKas,
+            (SELECT s.sup_nama FROM tsupplier s WHERE s.sup_kode = h.stbj_sup_kode) AS supNama
+       FROM tstbj_hdr h
+      WHERE h.stbj_nomor = ?`,
+    [nomor]
+  );
+  const isExternal = (hdr?.jenis || "INTERNAL") === "EXTERNAL";
+  const rekKas = hdr?.rekKas || "";
+  if (isExternal && !rekKas) {
+    throw new Error(`STBJ ${nomor} berjenis EXTERNAL tetapi rekening kas/bank belum dipilih.`);
+  }
+
   const [details] = await conn.query(
-    `SELECT stbjd_brg_kode, stbjd_jumlah FROM tstbj_dtl
+    `SELECT stbjd_brg_kode, stbjd_jumlah, IFNULL(stbjd_tarif_jahit, 0) AS stbjd_tarif_jahit
+       FROM tstbj_dtl
       WHERE stbjd_stbj_nomor = ? AND stbjd_jumlah > 0`,
     [nomor]
   );
@@ -146,9 +170,13 @@ const createAutoJurnalStbj = async (conn, data) => {
       totalKredit += nilai;
     }
 
-    // Cr hutang upah: biaya non bahan baku x qty produksi (per unit)
+    // Biaya konversi: INTERNAL = nbb (hutang upah), EXTERNAL = tarif jahit
+    // supplier yang langsung dibayar ke kas/bank saat STBJ disimpan.
     const nbbPerUnit = nbbMap[d.stbjd_brg_kode] || 0;
-    const nbb = nbbPerUnit > 0 ? nbbPerUnit * jumlah : 0;
+    const nbb = !isExternal && nbbPerUnit > 0 ? nbbPerUnit * jumlah : 0;
+    const tarif = isExternal ? Number(d.stbjd_tarif_jahit) || 0 : 0;
+    const jahit = isExternal ? tarif * jumlah : 0;
+
     if (nbb > 0) {
       const idx = kredit.findIndex((r) => r.rek === REK_HUTANG_UPAH);
       if (idx >= 0) kredit[idx].nilai += nbb;
@@ -156,12 +184,21 @@ const createAutoJurnalStbj = async (conn, data) => {
       totalKredit += nbb;
     }
 
-    // Dr barang jadi: HPP = bahan + biaya produksi (otomatis balance)
+    if (jahit > 0) {
+      const supNama = hdr?.supNama || hdr?.supKode || "";
+      const ket = `Jasa jahit ${supNama} ${nomor}`.replace(/\s+/g, " ").trim();
+      const idx = kredit.findIndex((r) => r.rek === rekKas);
+      if (idx >= 0) kredit[idx].nilai += jahit;
+      else kredit.push({ rek: rekKas, nama: supNama, ket, nilai: jahit });
+      totalKredit += jahit;
+    }
+
+    // Dr barang jadi: HPP = bahan + biaya konversi (otomatis balance)
     const bahanBatch = lst.reduce(
       (s, k) => s + (Number(k.bk_qty) || 0) * (bhnMap[k.bk_bhn_kode]?.avgCost || 0) * jumlah,
       0
     );
-    const nilai = bahanBatch + nbb;
+    const nilai = bahanBatch + nbb + jahit;
     const idx = debit.findIndex((r) => r.rek === (bj.rek || REK_BJ_FALLBACK));
     if (idx >= 0) {
       debit[idx].nilai += nilai;

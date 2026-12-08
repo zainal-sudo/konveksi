@@ -19,6 +19,24 @@ module.exports = {
     }
   },
 
+  getSupplier: async (req, res) => {
+    try {
+      const data = await svc.getSupplier(req.query.search || "");
+      res.json({ success: true, data });
+    } catch (e) {
+      res.status(500).json({ success: false, message: e.message });
+    }
+  },
+
+  getKasBank: async (req, res) => {
+    try {
+      const data = await svc.getKasBank(req.query.search || "");
+      res.json({ success: true, data });
+    } catch (e) {
+      res.status(500).json({ success: false, message: e.message });
+    }
+  },
+
   getDetailForm: async (req, res) => {
     try {
       const data = await svc.getDetailForm(req.params.nomor);
