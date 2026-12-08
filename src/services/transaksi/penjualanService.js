@@ -124,6 +124,7 @@ const getPrintData = async (nomor) => {
       IFNULL(h.so_no_card, '') AS no_card,
       IFNULL(h.so_bank_card, '') AS bank_card,
       IFNULL(h.so_piutang, 0) AS piutang,
+      IFNULL(h.so_pembulatan, 0) AS pembulatan,
       IFNULL(h.so_umpenjualan, 0) AS umpenjualan,
       IFNULL(h.so_um_nomor, '') AS um_nomor,
       IFNULL(h.so_istax, 0) AS istax,
@@ -202,9 +203,11 @@ const getPrintData = async (nomor) => {
   const voucher = Number(header.voucher) || 0;
   const card = Number(header.card) || 0;
   const piutang = Number(header.piutang) || 0;
+  const pembulatan = Number(header.pembulatan) || 0;
   const kembali = Number(header.kembali) || 0;
   const dp = Number(header.dp) || 0;
   const grandTotal = amount + ongkir;
+  const totalTagihan = grandTotal - pembulatan;
   const totalBayar = bayar + voucher + card + piutang;
 
   return {
@@ -223,8 +226,10 @@ const getPrintData = async (nomor) => {
     noCard: header.no_card,
     bankCard: header.bank_card,
     piutang,
+    pembulatan,
     totalBayar,
     grandTotal,
+    totalTagihan,
     isTax: Number(header.istax) || 0,
     userKasir: header.user_kasir,
     discFaktur,

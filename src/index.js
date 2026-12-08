@@ -13,6 +13,7 @@ const masterUserFormRoutes = require("./routes/tools/masterUserFormRoutes");
 
 // ── Master Routes ──
 const supplierRoutes = require("./routes/master/supplierRoutes");
+const jenisSupplierRoutes = require("./routes/master/jenisSupplierRoutes");
 const kategoriRoutes = require("./routes/master/kategoriRoutes");
 const barangRoutes = require("./routes/master/barangRoutes");
 const customerRoutes = require("./routes/master/customerRoutes");
@@ -106,6 +107,7 @@ app.use("/api/tools/master-user/form", masterUserFormRoutes);
 
 
 app.use("/api/master/supplier", supplierRoutes);
+app.use("/api/master/jenis-supplier", jenisSupplierRoutes);
 app.use("/api/master/kategori", kategoriRoutes);
 app.use("/api/master/barang", barangRoutes);
 app.use("/api/master/customer", customerRoutes);

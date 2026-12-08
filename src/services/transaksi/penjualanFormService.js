@@ -80,6 +80,7 @@ const getBarangOptions = async (search = "") => {
         brg_nama      AS nama,
         brg_satuan    AS satuan,
         brg_hrgjual   AS hrgJual,
+        brg_hrgecer   AS hrgEcer,
         brg_hrgbeli   AS hrgBeli
      FROM tbarang
      WHERE brg_nama LIKE ? OR brg_kode LIKE ?
@@ -219,9 +220,10 @@ const getDetailForm = async (nomor) => {
             (SELECT c.cus_telp FROM tcustomer c WHERE c.cus_kode = so_cus_kode) AS cusTelp,
             (SELECT c.cus_top FROM tcustomer c WHERE c.cus_kode = so_cus_kode) AS cusTop,
             so_memo AS memo, so_istax AS isTax, so_disc_fakturpr AS discFakturPr, so_disc_faktur AS discFaktur,
+            IFNULL(so_harga_mode, 'BAKUL') AS hargaMode,
             so_amount AS amount, so_taxamount AS taxAmount,
             IFNULL(so_ongkir, 0) AS ongkir, IFNULL(so_bayar, 0) AS bayar, IFNULL(so_kembali, 0) AS kembali,
-            IFNULL(so_dp, 0) AS dp,
+            IFNULL(so_dp, 0) AS dp, IFNULL(so_pembulatan, 0) AS pembulatan,
             IFNULL(so_voucher, 0) AS voucher, IFNULL(so_no_voucher, '') AS noVoucher,
             IFNULL(so_card, 0) AS card, IFNULL(so_no_card, '') AS noCard, IFNULL(so_bank_card, '') AS bankCard,
             IFNULL(so_piutang, 0) AS piutang,
@@ -234,6 +236,7 @@ const getDetailForm = async (nomor) => {
 
   const [detail] = await db.query(
     `SELECT d.sod_nourut AS no, d.sod_brg_kode AS brgKode, b.brg_nama AS brgNama, b.brg_kode AS barcode,
+            b.brg_hrgjual AS hrgBakul, b.brg_hrgecer AS hrgEcer,
             d.sod_brg_satuan AS satuan, d.sod_qty AS qty, d.sod_harga AS harga, d.sod_discpr AS discPr,
             d.sod_keterangan AS keterangan
      FROM tso_dtl d
@@ -268,11 +271,13 @@ const saveData = async (payload, user) => {
       cusKode,
       memo,
       isTax,
+      hargaMode,
       discFakturPr,
       discFaktur,
       amount,
       taxAmount,
       ongkir,
+      pembulatan,
       bayar,
       voucher,
       noVoucher,
@@ -289,6 +294,8 @@ const saveData = async (payload, user) => {
     } = payload;
     const now = new Date();
     const username = user?.username || user?.kode || "ADMIN";
+    const hargaModeVal =
+      String(hargaMode || "").trim().toUpperCase() === "ECER" ? "ECER" : "BAKUL";
     let actualNomor = nomor;
 
     if (!cusKode) throw new Error("Customer harus dipilih.");
@@ -302,6 +309,19 @@ const saveData = async (payload, user) => {
     // ulang di server supaya konsisten.
     const ongkirVal = Number(ongkir) || 0;
     const grandTotal = (Number(amount) || 0) + ongkirVal;
+    // Pembulatan tagihan: nilai positif mengurangi tagihan customer dan
+    // dibukukan sebagai Dr BIAYA PEMBULATAN pada jurnal penjualan.
+    const pembulatanVal = Math.round(Number(pembulatan) || 0);
+    if (pembulatanVal < 0) {
+      throw new Error("Nilai pembulatan tidak boleh negatif.");
+    }
+    if (grandTotal >= 0 && pembulatanVal > grandTotal) {
+      throw new Error(
+        `Nilai pembulatan (${pembulatanVal.toLocaleString("id-ID")}) melebihi total tagihan (${grandTotal.toLocaleString("id-ID")}).`
+      );
+    }
+    // Tagihan yang harus dibayar setelah dikurangi pembulatan.
+    const totalTagihan = grandTotal - pembulatanVal;
     const bayarVal = Number(bayar) || 0; // cash/tunai
     const voucherVal = Number(voucher) || 0;
     const cardVal = Number(card) || 0;
@@ -406,12 +426,12 @@ const saveData = async (payload, user) => {
         `Tidak boleh kembali uang — tambahkan belanja barang lain yang melebihi nilai yang di-retur.`
       );
     }
-    if (totalBayar < grandTotal) {
+    if (totalBayar < totalTagihan) {
       throw new Error(
-        `Total pembayaran (${totalBayar.toLocaleString("id-ID")}) kurang dari total tagihan (${grandTotal.toLocaleString("id-ID")}).`
+        `Total pembayaran (${totalBayar.toLocaleString("id-ID")}) kurang dari total tagihan (${totalTagihan.toLocaleString("id-ID")}).`
       );
     }
-    const kembaliVal = Math.max(0, Math.round(totalBayar - grandTotal));
+    const kembaliVal = Math.max(0, Math.round(totalBayar - totalTagihan));
     // Kas tunai yang benar-benar masuk laci = cash - kembalian
     const dpVal = Math.max(0, Math.round(bayarVal - kembaliVal));
 
@@ -438,8 +458,9 @@ const saveData = async (payload, user) => {
 
       await conn.query(`DELETE FROM tso_dtl WHERE sod_so_nomor = ?`, [actualNomor]);
       await conn.query(
-        `UPDATE tso_hdr SET so_tanggal=?, so_cus_kode=?, so_memo=?, so_istax=?, so_disc_fakturpr=?, so_disc_faktur=?,
+        `UPDATE tso_hdr SET so_tanggal=?, so_cus_kode=?, so_memo=?, so_istax=?, so_harga_mode=?, so_disc_fakturpr=?, so_disc_faktur=?,
                             so_amount=?, so_taxamount=?, so_ongkir=?, so_bayar=?, so_kembali=?, so_dp=?,
+                            so_pembulatan=?,
                             so_voucher=?, so_no_voucher=?, so_card=?, so_no_card=?, so_bank_card=?, so_piutang=?,
                             so_umpenjualan=?, so_um_nomor=?,
                             date_modified=?, user_modified=?, so_dateline=?, so_pemesan=?
@@ -449,6 +470,7 @@ const saveData = async (payload, user) => {
           cusKode,
           memo || "",
           isTax,
+          hargaModeVal,
           discFakturPr || 0,
           discFaktur || 0,
           amount,
@@ -457,6 +479,7 @@ const saveData = async (payload, user) => {
           bayarVal,
           kembaliVal,
           dpVal,
+          pembulatanVal,
           voucherVal,
           noVoucher || "",
           cardVal,
@@ -506,18 +529,20 @@ const saveData = async (payload, user) => {
       actualNomor = `${prefix}${String(nextNum).padStart(4, "0")}`;
 
       await conn.query(
-        `INSERT INTO tso_hdr (so_nomor, so_tanggal, so_cus_kode, so_memo, so_istax, so_disc_fakturpr, so_disc_faktur,
+        `INSERT INTO tso_hdr (so_nomor, so_tanggal, so_cus_kode, so_memo, so_istax, so_harga_mode, so_disc_fakturpr, so_disc_faktur,
                                so_amount, so_taxamount, so_ongkir, so_bayar, so_kembali, so_dp,
+                               so_pembulatan,
                                so_voucher, so_no_voucher, so_card, so_no_card, so_bank_card, so_piutang,
                                so_umpenjualan, so_um_nomor,
                                date_create, user_create, so_dateline, so_pemesan, so_user_kasir)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           actualNomor,
           tanggal,
           cusKode,
           memo || "",
           isTax,
+          hargaModeVal,
           discFakturPr || 0,
           discFaktur || 0,
           amount,
@@ -526,6 +551,7 @@ const saveData = async (payload, user) => {
           bayarVal,
           kembaliVal,
           dpVal,
+          pembulatanVal,
           voucherVal,
           noVoucher || "",
           cardVal,
@@ -607,7 +633,7 @@ const saveData = async (payload, user) => {
 // Tidak membuat nota (SO). Nomor: PND.{yymmdd}.nnnn.
 
 const savePending = async (payload, user) => {
-  const { cusKode, memo, detail } = payload;
+  const { cusKode, memo, detail, hargaMode } = payload;
   if (!Array.isArray(detail) || detail.length === 0) {
     throw new Error("Keranjang kosong — tidak ada yang bisa dipending.");
   }
@@ -640,10 +666,19 @@ const savePending = async (payload, user) => {
 
     await conn.query(
       `INSERT INTO tpending_hdr
-         (pen_nomor, pen_tanggal, pen_cus_kode, pen_memo, pen_amount,
+         (pen_nomor, pen_tanggal, pen_cus_kode, pen_memo, pen_harga_mode, pen_amount,
           pen_user_kasir, pen_cabang, date_create, user_create)
-       VALUES (?, NOW(), ?, ?, ?, ?, ?, NOW(), ?)`,
-      [noPending, cusKode || null, memo || "", sumPendingAmount(detail), username, cabangKode, username]
+       VALUES (?, NOW(), ?, ?, ?, ?, ?, ?, NOW(), ?)`,
+      [
+        noPending,
+        cusKode || null,
+        memo || "",
+        String(hargaMode || "").trim().toUpperCase() === "ECER" ? "ECER" : "BAKUL",
+        sumPendingAmount(detail),
+        username,
+        cabangKode,
+        username,
+      ]
     );
 
     let index = 1;
@@ -710,7 +745,8 @@ const takePending = async (noPending, user) => {
   await conn.beginTransaction();
   try {
     const [[header]] = await conn.query(
-      `SELECT pen_nomor, pen_cus_kode AS cusKode, pen_memo AS memo, pen_amount AS amount
+      `SELECT pen_nomor, pen_cus_kode AS cusKode, pen_memo AS memo, pen_amount AS amount,
+              IFNULL(pen_harga_mode, 'BAKUL') AS hargaMode
          FROM tpending_hdr WHERE pen_nomor = ?`,
       [noPending]
     );
@@ -732,6 +768,8 @@ const takePending = async (noPending, user) => {
           d.ped_brg_kode AS brgKode,
           IFNULL(b.brg_nama, '') AS brgNama,
           b.brg_kode AS barcode,
+          b.brg_hrgjual AS hrgBakul,
+          b.brg_hrgecer AS hrgEcer,
           IFNULL(d.ped_brg_satuan, '') AS satuan,
           d.ped_qty AS qty,
           d.ped_harga AS harga,

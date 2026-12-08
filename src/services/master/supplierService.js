@@ -1,27 +1,22 @@
 const db = require("../../config/database");
 
+const SELECT_BASE = `
+  SELECT
+    s.Sup_kode AS kode, s.Sup_nama AS nama, s.Sup_alamat AS alamat, s.Sup_kota AS kota,
+    s.Sup_fax AS fax, s.Sup_telp AS telp, s.Sup_CP AS cp, s.Sup_hutang AS hutang, s.Sup_top AS top,
+    s.sup_bank AS bank, s.sup_rekening AS rekening, s.sup_atasnama AS atasNama, s.sup_cabang AS cabang,
+    s.sup_email AS email, s.sup_js_kode AS jsKode, js.js_nama AS jsNama
+  FROM tsupplier s
+  LEFT JOIN tjenissupplier js ON js.js_kode = s.sup_js_kode
+`;
+
 const getAll = async () => {
-  const [rows] = await db.query(
-    `SELECT 
-      Sup_kode AS kode, Sup_nama AS nama, Sup_alamat AS alamat, Sup_kota AS kota,
-      Sup_fax AS fax, Sup_telp AS telp, Sup_CP AS cp, Sup_hutang AS hutang, Sup_top AS top,
-      sup_bank AS bank, sup_rekening AS rekening, sup_atasnama AS atasNama, sup_cabang AS cabang,
-      sup_email AS email
-     FROM tsupplier ORDER BY Sup_kode`,
-  );
+  const [rows] = await db.query(`${SELECT_BASE} ORDER BY s.Sup_kode`);
   return rows;
 };
 
 const getById = async (kode) => {
-  const [[row]] = await db.query(
-    `SELECT 
-      Sup_kode AS kode, Sup_nama AS nama, Sup_alamat AS alamat, Sup_kota AS kota,
-      Sup_fax AS fax, Sup_telp AS telp, Sup_CP AS cp, Sup_hutang AS hutang, Sup_top AS top,
-      sup_bank AS bank, sup_rekening AS rekening, sup_atasnama AS atasNama, sup_cabang AS cabang,
-      sup_email AS email
-     FROM tsupplier WHERE Sup_kode = ?`,
-    [kode],
-  );
+  const [[row]] = await db.query(`${SELECT_BASE} WHERE s.Sup_kode = ?`, [kode]);
   if (!row) throw new Error("Supplier tidak ditemukan.");
   return row;
 };
@@ -29,8 +24,17 @@ const getById = async (kode) => {
 const saveData = async (payload, username) => {
   const { 
     isEdit, kode, nama, alamat, kota, fax, telp, cp, top, 
-    bank, rekening, atasNama, cabang, email 
+    bank, rekening, atasNama, cabang, email, jsKode
   } = payload;
+
+  const jenisSupplier = jsKode ? Number(jsKode) : null;
+  if (jenisSupplier) {
+    const [[js]] = await db.query(
+      `SELECT js_kode FROM tjenissupplier WHERE js_kode = ?`,
+      [jenisSupplier],
+    );
+    if (!js) throw new Error("Jenis Supplier yang dipilih tidak valid.");
+  }
 
   const now = new Date();
   let kodeSupplier = kode; // Tampung kode awal
@@ -40,12 +44,12 @@ const saveData = async (payload, username) => {
       `UPDATE tsupplier SET 
         Sup_nama = ?, Sup_alamat = ?, Sup_kota = ?, Sup_fax = ?, Sup_telp = ?, 
         Sup_CP = ?, Sup_top = ?, sup_bank = ?, sup_rekening = ?, sup_atasnama = ?, 
-        sup_cabang = ?, sup_email = ?, date_modified = ?, user_modified = ?
+        sup_cabang = ?, sup_email = ?, sup_js_kode = ?, date_modified = ?, user_modified = ?
        WHERE Sup_kode = ?`,
       [
         nama, alamat || "", kota || "", fax || "", telp || "", 
         cp || "", top || 0, bank || "", rekening || "", atasNama || "", 
-        cabang || "", email || "", now, username, kodeSupplier
+        cabang || "", email || "", jenisSupplier, now, username, kodeSupplier
       ],
     );
   } else {
@@ -78,11 +82,11 @@ const saveData = async (payload, username) => {
     await db.query(
       `INSERT INTO tsupplier 
         (Sup_kode, Sup_nama, Sup_alamat, Sup_kota, Sup_fax, Sup_telp, Sup_CP, Sup_hutang, Sup_top, 
-         sup_bank, sup_rekening, sup_atasnama, sup_cabang, date_create, user_create, sup_email) 
-       VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         sup_bank, sup_rekening, sup_atasnama, sup_cabang, date_create, user_create, sup_email, sup_js_kode) 
+       VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         kodeSupplier, nama, alamat || "", kota || "", fax || "", telp || "", cp || "", 
-        top || 0, bank || "", rekening || "", atasNama || "", cabang || "", now, username, email || ""
+        top || 0, bank || "", rekening || "", atasNama || "", cabang || "", now, username, email || "", jenisSupplier
       ],
     );
   }

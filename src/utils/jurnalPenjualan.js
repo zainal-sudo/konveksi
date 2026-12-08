@@ -12,6 +12,7 @@ const db = require("../config/database");
  *                                        bisa lebih dari satu baris, satu
  *                                        per Penerimaan Lain-Lain yang
  *                                        terpakai, lihat tso_um_dtl)
+ *   Dr 23.045 BIAYA PEMBULATAN         = so_pembulatan (pembulatan tagihan)
  *   Dr 21.004 POTONGAN PENJULAN        = diskon faktur + voucher
  *   Dr 23.001 BIAYA PRODUKSI           = Σ (qty keluar x HPP barang)   [HPP penjualan]
  *   Cr {cbg_rek_penjualan} PENJUALAN   = bruto barang (Σ qty x harga x disc item)
@@ -37,6 +38,7 @@ const REK_PERSEDIAAN_FALLBACK = "17.004"; // PERSEDIAAN BARANG JADI
 const REK_ONGKIR = "23.018"; // BY KIRIM
 const REK_PPN = "19.005"; // PPN KELUARAN
 const REK_UMPENJUALAN = "19.001"; // UANG MUKA PENJUALAN (deposit customer)
+const REK_PEMBULATAN = "23.045"; // BIAYA PEMBULATAN
 
 const TIPE = "SO";
 
@@ -118,6 +120,7 @@ const createAutoJurnalPenjualan = async (conn, data) => {
     `SELECT so_tanggal, so_cus_kode, so_memo,
             so_amount, so_taxamount, so_ongkir,
             so_dp, so_voucher, so_no_voucher, so_card, so_piutang,
+            IFNULL(so_pembulatan, 0) AS pembulatan,
             IFNULL(so_umpenjualan, 0) AS umPenjualan, IFNULL(so_um_nomor, '') AS umNomor
         FROM tso_hdr WHERE so_nomor = ?`,
     [nomor]
@@ -149,6 +152,7 @@ const createAutoJurnalPenjualan = async (conn, data) => {
   const bank = Math.round(Number(h.so_card) || 0);
   const piutang = Math.round(Number(h.so_piutang) || 0);
   const voucher = Math.round(Number(h.so_voucher) || 0);
+  const pembulatan = Math.round(Number(h.pembulatan) || 0);
 
   // Bruto barang = nilai barang sebelum diskon faktur
   const [[dt]] = await conn.query(
@@ -157,7 +161,7 @@ const createAutoJurnalPenjualan = async (conn, data) => {
     [nomor]
   );
   const bruto = Math.round(Number(dt?.bruto) || 0);
-  if (bruto <= 0 && kas <= 0 && bank <= 0 && piutang <= 0 && umPenjualan <= 0) return null;
+  if (bruto <= 0 && kas <= 0 && bank <= 0 && piutang <= 0 && umPenjualan <= 0 && pembulatan <= 0) return null;
 
   // Diskon faktur yang benar-benar diterapkan = bruto - (amount setelah pajak dipisah)
   const potongan = Math.max(0, bruto - Math.max(0, amount - tax)) + voucher;
@@ -228,6 +232,16 @@ const createAutoJurnalPenjualan = async (conn, data) => {
     },
     { rek: REK_HPP, ket: `HPP penjualan ${nomor} - ${cusNama}`, nilai: Math.round(totalHpp) }
   );
+  // Pembulatan tagihan: nilai positif = tagihan dibulatkan ke bawah dan
+  // selisihnya menjadi biaya pembulatan (debit). Nilai negatif = tagihan
+  // dibulatkan ke atas (kredit biaya pembulatan).
+  if (pembulatan > 0) {
+    debets.push({
+      rek: REK_PEMBULATAN,
+      ket: `Biaya pembulatan penjualan ${nomor}`,
+      nilai: pembulatan,
+    });
+  }
   const kredits = [
     { rek: rekPenjualanCabang, ket: `Penjualan barang ${nomor} - ${cusNama}`, nilai: bruto },
     { rek: REK_ONGKIR, ket: `Ongkir ditagih penjualan ${nomor}`, nilai: ongkir },
@@ -238,6 +252,13 @@ const createAutoJurnalPenjualan = async (conn, data) => {
       rek,
       ket: `Persediaan keluar ${nomor} (${v.nama})`,
       nilai: Math.round(v.nilai),
+    });
+  }
+  if (pembulatan < 0) {
+    kredits.push({
+      rek: REK_PEMBULATAN,
+      ket: `Pembulatan penjualan ${nomor}`,
+      nilai: -pembulatan,
     });
   }
 
@@ -261,6 +282,7 @@ module.exports = {
   REK_ONGKIR,
   REK_PPN,
   REK_UMPENJUALAN,
+  REK_PEMBULATAN,
   createAutoJurnalPenjualan,
   deleteAutoJurnalPenjualan,
 };
