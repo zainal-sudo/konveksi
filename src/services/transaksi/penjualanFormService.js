@@ -309,18 +309,16 @@ const saveData = async (payload, user) => {
     // ulang di server supaya konsisten.
     const ongkirVal = Number(ongkir) || 0;
     const grandTotal = (Number(amount) || 0) + ongkirVal;
-    // Pembulatan tagihan: nilai positif mengurangi tagihan customer dan
-    // dibukukan sebagai Dr BIAYA PEMBULATAN pada jurnal penjualan.
+    // Pembulatan tagihan: nilai positif = mengurangi tagihan (biaya pembulatan),
+    // nilai negatif = menambah tagihan / pembulatan ke atas (pendapatan/kredit pembulatan).
     const pembulatanVal = Math.round(Number(pembulatan) || 0);
-    if (pembulatanVal < 0) {
-      throw new Error("Nilai pembulatan tidak boleh negatif.");
-    }
-    if (grandTotal >= 0 && pembulatanVal > grandTotal) {
+    if (grandTotal >= 0 && Math.abs(pembulatanVal) > grandTotal) {
       throw new Error(
         `Nilai pembulatan (${pembulatanVal.toLocaleString("id-ID")}) melebihi total tagihan (${grandTotal.toLocaleString("id-ID")}).`
       );
     }
     // Tagihan yang harus dibayar setelah dikurangi pembulatan.
+    // Jika pembulatan minus, totalTagihan akan bertambah (grandTotal - (-val) = grandTotal + val).
     const totalTagihan = grandTotal - pembulatanVal;
     const bayarVal = Number(bayar) || 0; // cash/tunai
     const voucherVal = Number(voucher) || 0;
