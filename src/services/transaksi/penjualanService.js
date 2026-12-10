@@ -19,6 +19,7 @@ const getBrowse = async (startDate, endDate, cabangUser, cabangFilter) => {
       DATE_FORMAT(h.so_tanggal, '%Y-%m-%d') AS Tanggal,
       DATE_FORMAT(h.so_dateline, '%Y-%m-%d') AS JtTempo,
       c.cus_nama AS Customer,
+      IFNULL(k.ksr_nama, IFNULL(h.so_user_kasir, '')) AS Kasir,
       h.so_memo AS Memo,
       IF(h.so_istax = 1 OR h.so_istax = 2, 'Ya', 'Tidak') AS Pajak,
       h.so_amount AS Total,
@@ -32,6 +33,7 @@ const getBrowse = async (startDate, endDate, cabangUser, cabangFilter) => {
       IF(IFNULL(h.so_status_rec, 0) > 0, 'Sudah', 'Belum') AS Kirim
      FROM tso_hdr h
      LEFT JOIN tcustomer c ON h.so_cus_kode = c.cus_kode
+     LEFT JOIN tkasir k ON k.ksr_kode = h.so_user_kasir
      WHERE h.so_tanggal BETWEEN ? AND ? AND ${condNomor}
      ORDER BY h.so_nomor DESC`,
     params
@@ -130,12 +132,13 @@ const getPrintData = async (nomor) => {
       IFNULL(h.so_istax, 0) AS istax,
       IFNULL(h.so_disc_faktur, 0) AS disc_faktur,
       IFNULL(h.so_disc_fakturpr, 0) AS disc_fakturpr,
-      IFNULL(h.so_user_kasir, '') AS user_kasir,
+      IFNULL(k.ksr_nama, IFNULL(h.so_user_kasir, '')) AS user_kasir,
       IFNULL(c.cus_nama, '') AS cus_nama,
       IFNULL(c.cus_alamat, '') AS cus_alamat,
       IFNULL(c.cus_telp, '') AS cus_telp
     FROM tso_hdr h
     LEFT JOIN tcustomer c ON c.cus_kode = h.so_cus_kode
+    LEFT JOIN tkasir k ON k.ksr_kode = h.so_user_kasir
     WHERE h.so_nomor = ?
     `,
     [nomor]

@@ -23,6 +23,7 @@ const rekeningRoutes = require("./routes/master/rekeningRoutes");
 const jenisBarangRoutes = require("./routes/master/jenisBarangRoutes");
 const prosesRoutes = require("./routes/master/prosesRoutes");
 const cabangRoutes = require("./routes/master/cabangRoutes");
+const kasirRoutes = require("./routes/master/kasirRoutes");
 
 // ── Transaksi Routes ──
 const poRoutes = require("./routes/transaksi/poRoutes");
@@ -72,6 +73,7 @@ const listJurnalRoutes = require("./routes/laporan/listJurnalRoutes");
 const persediaanRoutes = require("./routes/laporan/persediaanRoutes");
 const penjualanItemRoutes = require("./routes/laporan/penjualanItemRoutes");
 const hutangRoutes = require("./routes/laporan/hutangRoutes");
+const piutangRoutes = require("./routes/laporan/piutangRoutes");
 const harianRoutes = require("./routes/laporan/harianRoutes");
 const bukuPembantuUmRoutes = require("./routes/laporan/bukuPembantuUmRoutes");
 
@@ -119,6 +121,7 @@ app.use("/api/master/rekening", rekeningRoutes);
 app.use("/api/master/jenis-barang", jenisBarangRoutes);
 app.use("/api/master/proses", prosesRoutes);
 app.use("/api/master/cabang", cabangRoutes);
+app.use("/api/master/kasir", kasirRoutes);
 // ── Tambahan ──
 app.use("/api/master/barang-jadi", require("./routes/master/barangJadiRoutes"));
 
@@ -183,6 +186,7 @@ app.use("/api/laporan/list-jurnal", listJurnalRoutes);
 app.use("/api/laporan/persediaan", persediaanRoutes);
 app.use("/api/laporan/penjualanitem", penjualanItemRoutes);
 app.use("/api/laporan/hutang", hutangRoutes);
+app.use("/api/laporan/piutang", piutangRoutes);
 app.use("/api/laporan/harian", harianRoutes);
 app.use("/api/laporan/buku-pembantu-um", bukuPembantuUmRoutes);
 app.use("/api/laporan/akunting", require("./routes/laporan/neracaLabRugiRoutes"));

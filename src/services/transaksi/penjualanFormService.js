@@ -91,6 +91,16 @@ const getBarangOptions = async (search = "") => {
   return rows;
 };
 
+// ── Opsi Kasir (Master Kasir) ─────────────────────────────────────────
+const getKasirOptions = async () => {
+  const [rows] = await db.query(
+    `SELECT ksr_kode AS kode, ksr_nama AS nama
+       FROM tkasir
+      ORDER BY ksr_nama`
+  );
+  return rows;
+};
+
 // ── Daftar Uang Muka customer (dari Penerimaan Lain-Lain) ─────────────
 // Sumber: detail jurnal 'Penerimaan Lain' di database konveksi yang baris
 // kreditnya memakai akun UANG MUKA PENJUALAN (tcabang.cbg_rek_umpenjualan,
@@ -228,7 +238,8 @@ const getDetailForm = async (nomor) => {
             IFNULL(so_card, 0) AS card, IFNULL(so_no_card, '') AS noCard, IFNULL(so_bank_card, '') AS bankCard,
             IFNULL(so_piutang, 0) AS piutang,
             IFNULL(so_umpenjualan, 0) AS umPenjualan, IFNULL(so_um_nomor, '') AS umNomor,
-            DATE_FORMAT(so_dateline, '%Y-%m-%d') AS dateline, so_pemesan AS pemesan
+            DATE_FORMAT(so_dateline, '%Y-%m-%d') AS dateline, so_pemesan AS pemesan,
+            IFNULL(so_user_kasir, '') AS kasirKode
      FROM tso_hdr WHERE so_nomor = ?`,
     [nomor]
   );
@@ -290,10 +301,12 @@ const saveData = async (payload, user) => {
       umDetail,
       dateline,
       pemesan,
+      kasirKode,
       detail,
     } = payload;
     const now = new Date();
     const username = user?.username || user?.kode || "ADMIN";
+    const kasirVal = String(kasirKode || "").trim();
     const hargaModeVal =
       String(hargaMode || "").trim().toUpperCase() === "ECER" ? "ECER" : "BAKUL";
     let actualNomor = nomor;
@@ -301,6 +314,15 @@ const saveData = async (payload, user) => {
     if (!cusKode) throw new Error("Customer harus dipilih.");
     if (!Array.isArray(detail) || detail.length === 0) {
       throw new Error("Detail barang tidak boleh kosong.");
+    }
+
+    // Kasir opsional; bila dipilih harus terdaftar di Master Kasir.
+    if (kasirVal) {
+      const [[ksr]] = await conn.query(
+        `SELECT ksr_kode FROM tkasir WHERE ksr_kode = ?`,
+        [kasirVal]
+      );
+      if (!ksr) throw new Error("Kasir yang dipilih tidak ditemukan.");
     }
 
     // ── Pembayaran multi-jenis (pola kasir minimarket) ─────────────────
@@ -461,7 +483,7 @@ const saveData = async (payload, user) => {
                             so_pembulatan=?,
                             so_voucher=?, so_no_voucher=?, so_card=?, so_no_card=?, so_bank_card=?, so_piutang=?,
                             so_umpenjualan=?, so_um_nomor=?,
-                            date_modified=?, user_modified=?, so_dateline=?, so_pemesan=?
+                            date_modified=?, user_modified=?, so_dateline=?, so_pemesan=?, so_user_kasir=?
          WHERE so_nomor=?`,
         [
           tanggal,
@@ -490,6 +512,7 @@ const saveData = async (payload, user) => {
           username,
           dateline || null,
           pemesan || "",
+          kasirVal || username,
           actualNomor,
         ]
       );
@@ -562,7 +585,7 @@ const saveData = async (payload, user) => {
           username,
           dateline || null,
           pemesan || "",
-          username,
+          kasirVal || username,
         ]
       );
     }
@@ -793,6 +816,6 @@ const takePending = async (noPending, user) => {
 };
 
 module.exports = {
-  getCustomerOptions, getBarangOptions, getUangMukaOptions, getCustomerDp, getDetailForm, saveData,
+  getCustomerOptions, getBarangOptions, getKasirOptions, getUangMukaOptions, getCustomerDp, getDetailForm, saveData,
   savePending, getPendingList, takePending,
 };

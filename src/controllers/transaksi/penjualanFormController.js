@@ -15,6 +15,13 @@ module.exports = {
       res.status(500).json({ success: false, message: e.message });
     }
   },
+  getKasirOptions: async (req, res) => {
+    try {
+      res.json({ success: true, data: await svc.getKasirOptions() });
+    } catch (e) {
+      res.status(500).json({ success: false, message: e.message });
+    }
+  },
   getUangMukaOptions: async (req, res) => {
     try {
       res.json({
