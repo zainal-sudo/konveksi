@@ -1,8 +1,11 @@
 const db = require("../../config/database");
 
-// nomor SO membawa kode cabang: SO. = pusat, SO01./SO02. = cabang 01/02
-const nomorPrefixCabang = (cabang) =>
-  cabang && String(cabang) !== "00" ? `SO${Number(cabang)}.` : "SO.";
+// nomor SO membawa kode cabang: SO. = pusat, SO1./SO2. = cabang 01/02
+// (kode cabang di nomor SO tanpa nol depan, mis. cabang "02" -> "SO2.")
+const nomorPrefixCabang = (cabang) => {
+  const kode = String(cabang ?? "").trim();
+  return kode && kode !== "00" ? `SO${Number(kode)}.` : "SO.";
+};
 
 // Laporan Piutang Penjualan (Customer)
 // - Hanya nota yang punya piutang awal (so_piutang > 0).
