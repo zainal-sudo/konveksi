@@ -44,6 +44,8 @@ const maklonFormRoutes = require("./routes/transaksi/maklonFormRoutes");
 const spkRoutes = require("./routes/transaksi/spkRoutes");
 const spkFormRoutes = require("./routes/transaksi/spkFormRoutes");
 const spkDetailRoutes = require("./routes/transaksi/spkDetailRoutes");
+const orderCustomRoutes = require("./routes/transaksi/orderCustomRoutes");
+const orderCustomFormRoutes = require("./routes/transaksi/orderCustomFormRoutes");
 const mutasiRoutes = require("./routes/transaksi/mutasiRoutes");
 const mutasiFormRoutes = require("./routes/transaksi/mutasiFormRoutes");
 
@@ -144,6 +146,9 @@ app.use("/api/transaksi/invoice/form", invFormRoutes);
 app.use("/api/transaksi/spk", spkRoutes);
 app.use("/api/transaksi/spk/form", spkFormRoutes);
 app.use("/api/transaksi/spk/tahapan", spkDetailRoutes);
+
+app.use("/api/transaksi/order-custom", orderCustomRoutes);
+app.use("/api/transaksi/order-custom/form", orderCustomFormRoutes);
 
 app.use("/api/transaksi/stbj", stbjRoutes);
 app.use("/api/transaksi/stbj/form", stbjFormRoutes);

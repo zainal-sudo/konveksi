@@ -2,6 +2,7 @@ const db = require("../../config/database");
 const { acquireLock, releaseLock } = require("../../utils/nomorLock");
 const { createAutoJurnalPenjualan } = require("../../utils/jurnalPenjualan");
 const { getHppBarang } = require("../../utils/jurnalMutasiCabang");
+const orderCustomSvc = require("./orderCustomService");
 
 // ── Gudang penjualan sesuai cabang login ────────────────────────────────
 // Utama: gudang produk jadi milik cabang (GJ-01 pusat, GJ-02 AA, GJ-03 CC);
@@ -63,7 +64,7 @@ const simpanKartuStokPenjualan = async (conn, { nomor, gudang, tanggal, detail, 
 
 const getCustomerOptions = async (search = "") => {
   const [rows] = await db.query(
-    `SELECT cus_kode AS kode, cus_nama AS nama, cus_alamat AS alamat, cus_telp AS telp, cus_top AS top
+    `SELECT cus_kode AS kode, cus_nama AS nama, cus_alamat AS alamat, cus_telp AS telp, cus_top AS top, cus_extra_harga AS extraHarga
      FROM tcustomer
      WHERE cus_nama LIKE ? OR cus_kode LIKE ?
      LIMIT 15`,
@@ -229,6 +230,7 @@ const getDetailForm = async (nomor) => {
             (SELECT c.cus_alamat FROM tcustomer c WHERE c.cus_kode = so_cus_kode) AS cusAlamat,
             (SELECT c.cus_telp FROM tcustomer c WHERE c.cus_kode = so_cus_kode) AS cusTelp,
             (SELECT c.cus_top FROM tcustomer c WHERE c.cus_kode = so_cus_kode) AS cusTop,
+            (SELECT c.cus_extra_harga FROM tcustomer c WHERE c.cus_kode = so_cus_kode) AS cusExtraHarga,
             so_memo AS memo, so_istax AS isTax, so_disc_fakturpr AS discFakturPr, so_disc_faktur AS discFaktur,
             IFNULL(so_harga_mode, 'BAKUL') AS hargaMode,
             so_amount AS amount, so_taxamount AS taxAmount,
@@ -238,6 +240,7 @@ const getDetailForm = async (nomor) => {
             IFNULL(so_card, 0) AS card, IFNULL(so_no_card, '') AS noCard, IFNULL(so_bank_card, '') AS bankCard,
             IFNULL(so_piutang, 0) AS piutang,
             IFNULL(so_umpenjualan, 0) AS umPenjualan, IFNULL(so_um_nomor, '') AS umNomor,
+            IFNULL(so_oc_nomor, '') AS ocNomor,
             DATE_FORMAT(so_dateline, '%Y-%m-%d') AS dateline, so_pemesan AS pemesan,
             IFNULL(so_user_kasir, '') AS kasirKode
      FROM tso_hdr WHERE so_nomor = ?`,
@@ -298,6 +301,7 @@ const saveData = async (payload, user) => {
       piutang,
       umPenjualan,
       umNomor,
+      ocNomor,
       umDetail,
       dateline,
       pemesan,
@@ -309,11 +313,42 @@ const saveData = async (payload, user) => {
     const kasirVal = String(kasirKode || "").trim();
     const hargaModeVal =
       String(hargaMode || "").trim().toUpperCase() === "ECER" ? "ECER" : "BAKUL";
+    const ocNomorVal = String(ocNomor || "").trim();
     let actualNomor = nomor;
 
     if (!cusKode) throw new Error("Customer harus dipilih.");
     if (!Array.isArray(detail) || detail.length === 0) {
       throw new Error("Detail barang tidak boleh kosong.");
+    }
+
+    // ── Relasi ke Order Custom (opsional) ─────────────────────────────
+    // Nomor order harus ada, customer nota harus sama (kalau order punya
+    // customer), dan setiap barang yang dijual harus ada di order supaya
+    // perhitungan status order tidak terkontaminasi barang lain.
+    if (ocNomorVal) {
+      const [[oc]] = await conn.query(
+        `SELECT oc_nomor, IFNULL(oc_cus_kode, '') AS cusKode
+           FROM torder_custom WHERE TRIM(oc_nomor) = TRIM(?)`,
+        [ocNomorVal]
+      );
+      if (!oc) throw new Error(`Order custom ${ocNomorVal} tidak ditemukan.`);
+      const ocCus = String(oc.cusKode || "").trim();
+      if (ocCus && ocCus !== String(cusKode)) {
+        throw new Error(
+          `Order custom ${ocNomorVal} milik customer ${ocCus}, bukan ${cusKode}.`
+        );
+      }
+      const [ocd] = await conn.query(
+        `SELECT ocd_brg_kode FROM torder_custom_dtl WHERE ocd_oc_nomor = ?`,
+        [ocNomorVal]
+      );
+      const allowed = new Set(ocd.map((r) => Number(r.ocd_brg_kode)));
+      const asing = detail.find((d) => !allowed.has(Number(d.brgKode)));
+      if (asing) {
+        throw new Error(
+          `Barang ${asing.brgNama || asing.brgKode} tidak ada di order custom ${ocNomorVal}.`
+        );
+      }
     }
 
     // Kasir opsional; bila dipilih harus terdaftar di Master Kasir.
@@ -483,6 +518,7 @@ const saveData = async (payload, user) => {
                             so_pembulatan=?,
                             so_voucher=?, so_no_voucher=?, so_card=?, so_no_card=?, so_bank_card=?, so_piutang=?,
                             so_umpenjualan=?, so_um_nomor=?,
+                            so_oc_nomor=?,
                             date_modified=?, user_modified=?, so_dateline=?, so_pemesan=?, so_user_kasir=?
          WHERE so_nomor=?`,
         [
@@ -508,6 +544,7 @@ const saveData = async (payload, user) => {
           piutangVal,
           umValEff,
           umNomorHdr,
+          ocNomorVal || null,
           now,
           username,
           dateline || null,
@@ -555,8 +592,9 @@ const saveData = async (payload, user) => {
                                so_pembulatan,
                                so_voucher, so_no_voucher, so_card, so_no_card, so_bank_card, so_piutang,
                                so_umpenjualan, so_um_nomor,
+                               so_oc_nomor,
                                date_create, user_create, so_dateline, so_pemesan, so_user_kasir)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           actualNomor,
           tanggal,
@@ -581,6 +619,7 @@ const saveData = async (payload, user) => {
           piutangVal,
           umValEff,
           umNomorHdr,
+          ocNomorVal || null,
           now,
           username,
           dateline || null,
@@ -654,7 +693,7 @@ const saveData = async (payload, user) => {
 // Tidak membuat nota (SO). Nomor: PND.{yymmdd}.nnnn.
 
 const savePending = async (payload, user) => {
-  const { cusKode, memo, detail, hargaMode } = payload;
+  const { cusKode, memo, detail, hargaMode, ocNomor } = payload;
   if (!Array.isArray(detail) || detail.length === 0) {
     throw new Error("Keranjang kosong — tidak ada yang bisa dipending.");
   }
@@ -688,8 +727,8 @@ const savePending = async (payload, user) => {
     await conn.query(
       `INSERT INTO tpending_hdr
          (pen_nomor, pen_tanggal, pen_cus_kode, pen_memo, pen_harga_mode, pen_amount,
-          pen_user_kasir, pen_cabang, date_create, user_create)
-       VALUES (?, NOW(), ?, ?, ?, ?, ?, ?, NOW(), ?)`,
+          pen_user_kasir, pen_cabang, pen_oc_nomor, date_create, user_create)
+       VALUES (?, NOW(), ?, ?, ?, ?, ?, ?, ?, NOW(), ?)`,
       [
         noPending,
         cusKode || null,
@@ -698,6 +737,7 @@ const savePending = async (payload, user) => {
         sumPendingAmount(detail),
         username,
         cabangKode,
+        String(ocNomor || "").trim() || null,
         username,
       ]
     );
@@ -749,6 +789,7 @@ const getPendingList = async (user) => {
         IFNULL(c.cus_nama, 'UMUM') AS customer,
         h.pen_cus_kode AS cusKode,
         h.pen_user_kasir AS kasir,
+        IFNULL(h.pen_oc_nomor, '') AS ocNomor,
         (SELECT COUNT(*) FROM tpending_dtl d WHERE d.ped_pen_nomor = h.pen_nomor) AS jumlahItem
      FROM tpending_hdr h
      LEFT JOIN tcustomer c ON c.cus_kode = h.pen_cus_kode
@@ -767,7 +808,8 @@ const takePending = async (noPending, user) => {
   try {
     const [[header]] = await conn.query(
       `SELECT pen_nomor, pen_cus_kode AS cusKode, pen_memo AS memo, pen_amount AS amount,
-              IFNULL(pen_harga_mode, 'BAKUL') AS hargaMode
+              IFNULL(pen_harga_mode, 'BAKUL') AS hargaMode,
+              IFNULL(pen_oc_nomor, '') AS ocNomor
          FROM tpending_hdr WHERE pen_nomor = ?`,
       [noPending]
     );
@@ -815,7 +857,11 @@ const takePending = async (noPending, user) => {
   }
 };
 
+// Opsi order custom yang belum selesai, dipakai form penjualan.
+const getOrderCustomOptions = (cusKode = "", search = "") =>
+  orderCustomSvc.getOptionsForPenjualan(cusKode, search);
+
 module.exports = {
   getCustomerOptions, getBarangOptions, getKasirOptions, getUangMukaOptions, getCustomerDp, getDetailForm, saveData,
-  savePending, getPendingList, takePending,
+  savePending, getPendingList, takePending, getOrderCustomOptions,
 };

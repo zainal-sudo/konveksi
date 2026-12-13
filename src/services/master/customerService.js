@@ -43,7 +43,7 @@ const getAll = async () => {
   const [rows] = await db.query(
     `SELECT 
       cus_kode AS kode, cus_nama AS nama, cus_alamat AS alamat, cus_kota AS kota, 
-      cus_telp AS telp, cus_CP AS cp, cus_piutang AS piutang 
+      cus_telp AS telp, cus_CP AS cp, cus_piutang AS piutang, cus_extra_harga AS extraHarga 
      FROM tcustomer ORDER BY cus_kode`
   );
   return rows;
@@ -54,7 +54,7 @@ const getById = async (kode) => {
     `SELECT 
       cus_kode AS kode, cus_nama AS nama, cus_alamat AS alamat, cus_kota AS kota, 
       cus_fax AS fax, cus_telp AS telp, cus_CP AS cp, cus_top AS top, 
-      cus_email AS email
+      cus_extra_harga AS extraHarga, cus_email AS email
      FROM tcustomer WHERE cus_kode = ?`,
     [kode]
   );
@@ -64,21 +64,22 @@ const getById = async (kode) => {
 
 const saveData = async (payload, username) => {
   const { 
-    isEdit, kode, nama, alamat, kota, fax, telp, cp, top, email 
+    isEdit, kode, nama, alamat, kota, fax, telp, cp, top, extraHarga, email 
   } = payload;
 
   const now = new Date();
   let kodeCustomer = kode ? kode.trim() : "";
+  const extraHargaVal = Number(extraHarga) || 0;
 
   if (isEdit) {
     await db.query(
       `UPDATE tcustomer SET 
         cus_nama = ?, cus_alamat = ?, cus_kota = ?, cus_fax = ?, cus_telp = ?, 
-        cus_CP = ?, cus_top = ?, cus_email = ?, date_modified = ?, user_modified = ?
+        cus_CP = ?, cus_top = ?, cus_extra_harga = ?, cus_email = ?, date_modified = ?, user_modified = ?
        WHERE cus_kode = ?`,
       [
         nama, alamat || "", kota || "", fax || "", telp || "", 
-        cp || "", top || 0, email || "", now, username, kodeCustomer
+        cp || "", top || 0, extraHargaVal, email || "", now, username, kodeCustomer
       ]
     );
   } else {
@@ -98,12 +99,12 @@ const saveData = async (payload, username) => {
 
     await db.query(
       `INSERT INTO tcustomer 
-        (cus_kode, cus_nama, cus_alamat, cus_kota, cus_fax, cus_telp, cus_CP, cus_piutang, cus_top, 
+        (cus_kode, cus_nama, cus_alamat, cus_kota, cus_fax, cus_telp, cus_CP, cus_piutang, cus_top, cus_extra_harga, 
          date_create, user_create, cus_email) 
-       VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`,
+        VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)`,
       [
         kodeCustomer, nama, alamat || "", kota || "", fax || "", telp || "", cp || "", 
-        top || 0, now, username, email || ""
+        top || 0, extraHargaVal, now, username, email || ""
       ]
     );
   }

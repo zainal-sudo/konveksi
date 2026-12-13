@@ -22,6 +22,16 @@ module.exports = {
       res.status(500).json({ success: false, message: e.message });
     }
   },
+  getOrderCustomOptions: async (req, res) => {
+    try {
+      res.json({
+        success: true,
+        data: await svc.getOrderCustomOptions(req.query.cusKode || "", req.query.search || ""),
+      });
+    } catch (e) {
+      res.status(500).json({ success: false, message: e.message });
+    }
+  },
   getUangMukaOptions: async (req, res) => {
     try {
       res.json({
